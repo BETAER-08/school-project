@@ -449,7 +449,7 @@ impl SimState {
             GyroState::new([8.0, 0.0, 0.0], [0.0, 1.0, 0.0], (0.9, 0.2, 0.6)),
         ];
         let mut s = Self {
-            a_spin:       0.9,
+            a_spin:       0.495,
             rs:           1.0,
             r_isco:       3.0,
             r_ergo:       1.0,
@@ -501,11 +501,26 @@ fn refresh_derived(state: &mut SimState) {
     state.r_ph_ret = ret;
 }
 
+fn rk4_rotate(s: [f64; 3], omega: [f64; 3], dt: f64) -> [f64; 3] {
+    let f = |v: [f64; 3]| cross3(omega, v);
+    let k1 = f(s);
+    let k2 = f(add3(s, scale3(k1, dt * 0.5)));
+    let k3 = f(add3(s, scale3(k2, dt * 0.5)));
+    let k4 = f(add3(s, scale3(k3, dt)));
+    add3(s, scale3(add3(add3(k1, scale3(k2, 2.0)),
+                        add3(scale3(k3, 2.0), k4)), dt / 6.0))
+}
+
 fn lense_thirring_step(state: &mut SimState, dt: f64) {
     if dt.abs() < 1e-15 { return; }
     let m  = state.rs / 2.0;
     let jv = [0.0f64, state.a_spin * m, 0.0];
     let pi64 = std::f64::consts::PI;
+    let j_hat = normalize3(jv);
+
+    let max_substep = 0.0025;
+    let n_sub = ((dt.abs() / max_substep).ceil() as usize).clamp(1, 256);
+    let sub_dt = dt / n_sub as f64;
 
     for g in state.gyros.iter_mut() {
         if !g.active { continue; }
@@ -514,39 +529,25 @@ fn lense_thirring_step(state: &mut SimState, dt: f64) {
         let r3 = r * r * r;
         let rh = [g.pos[0]/r, g.pos[1]/r, g.pos[2]/r];
         let jdr = dot3(jv, rh);
+        let sf_corr = (1.0 - 1.5 * state.rs / r).max(0.0);
         let omega = [
-            (3.0*jdr*rh[0] - jv[0]) / r3,
-            (3.0*jdr*rh[1] - jv[1]) / r3,
-            (3.0*jdr*rh[2] - jv[2]) / r3,
+            (3.0*jdr*rh[0] - jv[0]) / r3 * sf_corr,
+            (3.0*jdr*rh[1] - jv[1]) / r3 * sf_corr,
+            (3.0*jdr*rh[2] - jv[2]) / r3 * sf_corr,
         ];
+        let omega_mag = length3(omega);
 
-        let f_axis = |s: [f64; 3]| cross3(omega, s);
+        for _ in 0..n_sub {
+            let new_axis = normalize3(rk4_rotate(g.axis, omega, sub_dt));
+            let new_up_raw = rk4_rotate(g.up, omega, sub_dt);
+            let proj_coeff = dot3(new_up_raw, new_axis);
+            let ortho_up = normalize3(add3(new_up_raw, scale3(new_axis, -proj_coeff)));
+            g.axis = new_axis;
+            g.up   = ortho_up;
+        }
 
-        let ak1 = f_axis(g.axis);
-        let ak2 = f_axis(add3(g.axis, scale3(ak1, dt * 0.5)));
-        let ak3 = f_axis(add3(g.axis, scale3(ak2, dt * 0.5)));
-        let ak4 = f_axis(add3(g.axis, scale3(ak3, dt)));
-        let new_axis = normalize3(add3(g.axis,
-                                       scale3(add3(add3(ak1, scale3(ak2, 2.0)),
-                                                   add3(scale3(ak3, 2.0), ak4)), dt / 6.0)));
-
-        let uk1 = f_axis(g.up);
-        let uk2 = f_axis(add3(g.up, scale3(uk1, dt * 0.5)));
-        let uk3 = f_axis(add3(g.up, scale3(uk2, dt * 0.5)));
-        let uk4 = f_axis(add3(g.up, scale3(uk3, dt)));
-        let new_up_raw = add3(g.up,
-                              scale3(add3(add3(uk1, scale3(uk2, 2.0)),
-                                          add3(scale3(uk3, 2.0), uk4)), dt / 6.0));
-
-        let proj_coeff = dot3(new_up_raw, new_axis);
-        let ortho_up = normalize3(add3(new_up_raw, scale3(new_axis, -proj_coeff)));
-
-        g.axis = new_axis;
-        g.up   = ortho_up;
-        g.omega_mag = length3(omega);
-        g.angle_deg = (g.angle_deg + g.omega_mag * dt * 180.0 / pi64).rem_euclid(360.0);
-
-        let j_hat = normalize3(jv);
+        g.omega_mag = omega_mag;
+        g.angle_deg = (g.angle_deg + omega_mag * dt * 180.0 / pi64).rem_euclid(360.0);
         g.cone_angle = dot3(g.axis, j_hat).clamp(-1.0, 1.0).acos();
 
         let tip = add3(g.pos, g.axis);
@@ -566,7 +567,7 @@ fn h2_value(pos: [f64; 3], vel: [f64; 3]) -> f64 {
 }
 
 fn reset_state(state: &mut SimState) {
-    state.a_spin       = 0.9;
+    state.a_spin       = 0.495;
     state.rs           = 1.0;
     state.h2_error     = 0.0;
     state.h2_initial   = 0.0;
@@ -610,7 +611,8 @@ fn handle_input(
 
     if is_key_pressed(KeyCode::Space) { state.paused = !state.paused; }
     if is_key_down(KeyCode::Up) {
-        state.a_spin = (state.a_spin + 0.005).min(0.998);
+        let a_max = (state.rs / 2.0) * 0.998;
+        state.a_spin = (state.a_spin + 0.005).min(a_max);
         refresh_derived(state);
     }
     if is_key_down(KeyCode::Down) {

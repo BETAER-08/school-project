@@ -308,13 +308,14 @@ def redraw(fig, axes, frame_count):
                                alpha=0.4, label=GYRO_LABELS[i])
     r_range = np.linspace(1.5, 12.0, 300)
     if spin:
-        a_val = spin[-1] * 0.5
-        m_val = 0.5
-        j_val = a_val * m_val
-        omega_theory = 2.0 * j_val / r_range**3
+        rs_val = 1.0
+        m_val = rs_val / 2.0
+        j_val = spin[-1] * m_val
+        sf_corr = np.clip(1.0 - 1.5 * rs_val / r_range, 0.0, None)
+        omega_theory = j_val / r_range**3 * sf_corr
         ax_omega_r.plot(r_range, omega_theory,
                         color="#ffd060", linewidth=1.0,
-                        linestyle="--", alpha=0.7, label="Dipole theory")
+                        linestyle="--", alpha=0.7, label="Kerr (strong-field)")
     ax_omega_r.legend(loc="upper right")
     ax_omega_r.set_yscale("log")
 
